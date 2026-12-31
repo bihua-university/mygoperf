@@ -22,7 +22,16 @@ var (
 		size   float32
 		glyphs []ui.Glyph
 	}
-	earlyDotShaped struct {
+	landDotPtrShaped struct {
+		size  float32
+		glyph *ui.Glyph
+	}
+	slicedDotShaped struct {
+		size   float32
+		glyphs []ui.Glyph
+	}
+	unguardedGlyphPtr *ui.Glyph
+	earlyDotShaped    struct {
 		size   float32
 		glyphs []ui.Glyph
 	}
@@ -55,6 +64,29 @@ func landDot(size float32) []ui.Glyph {
 		c.size = font
 	}
 	return c.glyphs
+}
+
+func landDotPtr(size float32) *ui.Glyph {
+	font := float32(int(size*2+0.5)) / 2
+	if c := &landDotPtrShaped; c.size != font {
+		c.size, c.glyph = font, nil
+		if run := ui.Shape(".", ui.Font{Size: font}); len(run) == 1 && run[0].Advance > 0 {
+			c.glyph = &run[0]
+		}
+	}
+	return landDotPtrShaped.glyph
+}
+
+func slicedDot(size float32) []ui.Glyph {
+	if c := &slicedDotShaped; c.size != size {
+		run := ui.Shape(".", ui.Font{Size: size})
+		if len(run) > 1 {
+			run = run[:1]
+		}
+		c.glyphs = run
+		c.size = size
+	}
+	return slicedDotShaped.glyphs
 }
 
 func earlyReturnDot(size float32) []ui.Glyph {
@@ -136,6 +168,13 @@ func unguardedGlobalDot(size float32) []ui.Glyph {
 	return ungardedGlyphs
 }
 
+func unguardedPtrDot(size float32) *ui.Glyph {
+	if run := ui.Shape(".", ui.Font{Size: size}); len(run) == 1 { // want `ui\.Shape inside a Draw.*\(MP5000\)$`
+		unguardedGlyphPtr = &run[0]
+	}
+	return unguardedGlyphPtr
+}
+
 func (st *drawState) unrelatedFieldGuard(size float32) []ui.Glyph {
 	if st.showLabel {
 		st.lastGlyphs = ui.Shape("label", ui.Font{Size: size}) // want `ui\.Shape inside a Draw.*\(MP5000\)$`
@@ -186,6 +225,7 @@ func view() {
 		p.Glyphs(localTmp, 0, 10, s.Palette.Text)
 		p.Glyphs(uncachedHelperDot(12), 0, 10, s.Palette.Text)
 		p.Glyphs(unguardedGlobalDot(12), 0, 10, s.Palette.Text)
+		_ = unguardedPtrDot(12)
 		p.Glyphs(st.unrelatedFieldGuard(12), 0, 10, s.Palette.Text)
 		p.Glyphs((*st).valueReceiverNotPersistent(12), 0, 10, s.Palette.Text)
 		p.Image(bm, r, ui.Contain)
@@ -204,6 +244,8 @@ func view() {
 		p.Glyphs(cachedGlyphs, 0, 10, s.Palette.Text)
 		p.Glyphs(closureCached, 0, 10, s.Palette.Text)
 		p.Glyphs(landDot(r.W), 0, 10, s.Palette.Text)
+		_ = landDotPtr(r.W)
+		p.Glyphs(slicedDot(r.W), 0, 10, s.Palette.Text)
 		p.Glyphs(earlyReturnDot(r.W), 0, 10, s.Palette.Text)
 		p.Glyphs(wholeStructDot(r.W), 0, 10, s.Palette.Text)
 		p.Glyphs(mapCachedDot(r.W), 0, 10, s.Palette.Text)

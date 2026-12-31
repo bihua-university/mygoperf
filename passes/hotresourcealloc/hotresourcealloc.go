@@ -220,7 +220,7 @@ func isCachedResourceInit(pass *analysis.Pass, index *typeindex.Index, callCur i
 
 	// Pattern 2: call's result flows into persistent storage AND is protected by
 	// a guard whose condition reads a persistent slot written on the miss path.
-	if !callFlowsToPersistentStorage(pass, index, callCur, fnCur) {
+	if !callFlowsToPersistentStorage(pass, index, callCur, fnCur, nil) {
 		return false
 	}
 
@@ -332,7 +332,7 @@ func isCachedResourceInit(pass *analysis.Pass, index *typeindex.Index, callCur i
 	return false
 }
 
-func callFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, callCur, fnCur inspector.Cursor) bool {
+func callFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, callCur, fnCur inspector.Cursor, seen map[types.Object]bool) bool {
 	valCur := callCur
 	for {
 		p := valCur.Parent()
@@ -340,9 +340,39 @@ func callFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, c
 			return false
 		}
 		switch pn := p.Node().(type) {
-		case *ast.ParenExpr, *ast.CompositeLit, *ast.KeyValueExpr:
+		case *ast.ParenExpr, *ast.CompositeLit, *ast.StarExpr:
 			valCur = p
 			continue
+		case *ast.KeyValueExpr:
+			if pn.Value == valCur.Node() {
+				valCur = p
+				continue
+			}
+			return false
+		case *ast.IndexExpr:
+			if pn.X == valCur.Node() {
+				valCur = p
+				continue
+			}
+			return false
+		case *ast.SliceExpr:
+			if pn.X == valCur.Node() {
+				valCur = p
+				continue
+			}
+			return false
+		case *ast.SelectorExpr:
+			if pn.X == valCur.Node() {
+				valCur = p
+				continue
+			}
+			return false
+		case *ast.TypeAssertExpr:
+			if pn.X == valCur.Node() {
+				valCur = p
+				continue
+			}
+			return false
 		case *ast.UnaryExpr:
 			if pn.Op == token.AND {
 				valCur = p
@@ -358,9 +388,18 @@ func callFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, c
 				return false
 			}
 			if id, ok := ast.Unparen(pn.Fun).(*ast.Ident); ok {
-				if b, ok := pass.TypesInfo.Uses[id].(*types.Builtin); ok && b.Name() == "append" {
-					valCur = p
-					continue
+				if b, ok := pass.TypesInfo.Uses[id].(*types.Builtin); ok {
+					switch b.Name() {
+					case "append":
+						valCur = p
+						continue
+					case "copy":
+						if len(pn.Args) == 2 && pn.Args[1] == valCur.Node() {
+							_, ok := persistentSlotOfRef(pass, index, pn.Args[0], fnCur)
+							return ok
+						}
+						return false
+					}
 				}
 			}
 			if tv, ok := pass.TypesInfo.Types[pn.Fun]; ok && tv.IsType() {
@@ -396,7 +435,7 @@ func callFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, c
 				if obj == nil {
 					obj = pass.TypesInfo.Uses[id]
 				}
-				return localVarFlowsToPersistentStorage(pass, index, obj, fnCur)
+				return localVarFlowsToPersistentStorage(pass, index, obj, fnCur, seen)
 			}
 			return false
 		case *ast.ValueSpec:
@@ -423,22 +462,29 @@ func callFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, c
 			if obj != nil && facts.IsPackageLevel(obj) {
 				return true
 			}
-			return localVarFlowsToPersistentStorage(pass, index, obj, fnCur)
+			return localVarFlowsToPersistentStorage(pass, index, obj, fnCur, seen)
 		default:
 			return false
 		}
 	}
 }
 
-func localVarFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, obj types.Object, fnCur inspector.Cursor) bool {
+func localVarFlowsToPersistentStorage(pass *analysis.Pass, index *typeindex.Index, obj types.Object, fnCur inspector.Cursor, seen map[types.Object]bool) bool {
 	if obj == nil || !fnCur.Valid() || fnCur.Node() == nil {
 		return false
 	}
+	if seen == nil {
+		seen = map[types.Object]bool{}
+	}
+	if seen[obj] {
+		return false
+	}
+	seen[obj] = true
 	for useCur := range index.Uses(obj) {
 		if !fnCur.Contains(useCur) {
 			continue
 		}
-		if callFlowsToPersistentStorage(pass, index, useCur, fnCur) {
+		if callFlowsToPersistentStorage(pass, index, useCur, fnCur, seen) {
 			return true
 		}
 	}
